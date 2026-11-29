@@ -33,7 +33,46 @@ class _LoginScreenState extends State<LoginScreen> {
         u.toLowerCase() != cloud.email.trim().toLowerCase();
     // 1) Local admin / staff account (skip when creating a new cloud company).
     if (!_isNew && !otherCompany && store.signIn(u, p)) return;
-    // 2) Cloud company account (email) — sign in or create, then open the app.
+    // 2) Staff cloud login: works on any phone, even one with no data yet.
+    if (!_isNew) {
+      setState(() {
+        _busy = true;
+        _err = false;
+        _errMsg = '';
+      });
+      try {
+        final remote = await cloud.staffSignIn(u, p);
+        if (remote != null) {
+          await store.openStaffCompany(remote);
+          if (store.signIn(u, p)) return; // RootGate -> staff home
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _err = true;
+              _errMsg = t('Your staff record was not found. Ask the admin.',
+                  'Diiwaankaaga shaqaale lama helin. Weydii maamulaha.');
+            });
+          }
+          return;
+        }
+      } catch (e) {
+        // Signed in but loading the data failed, or a wrong password for a
+        // non-email staff username: stop here. (An email may still be a
+        // company login, so that falls through.)
+        if (cloud.lastAuthOk || !u.contains('@')) {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _err = true;
+              _errMsg = Cloud.errText(e);
+            });
+          }
+          return;
+        }
+      }
+      if (mounted) setState(() => _busy = false);
+    }
+    // 3) Cloud company account (email) — sign in or create, then open the app.
     if (u.contains('@')) {
       setState(() {
         _busy = true;
@@ -78,8 +117,8 @@ class _LoginScreenState extends State<LoginScreen> {
           }
           return;
         }
-        if (cloud.on && !store.ownedByOther(cloud.uid)) {
-          if (store.dataOwner.isEmpty) store.dataOwner = cloud.uid;
+        if (cloud.on && !store.ownedByOther(cloud.dataUid)) {
+          if (store.dataOwner.isEmpty) store.dataOwner = cloud.dataUid;
           store.openCloudAdmin(u);
           return;
         }

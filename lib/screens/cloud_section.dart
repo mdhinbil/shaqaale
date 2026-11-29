@@ -41,7 +41,7 @@ class _CloudSectionState extends State<CloudSection> {
     try {
       final remote = await cloud.signIn(creds.$1, creds.$2, isNew: creds.$3);
       final local = await cloud.localInfo();
-      final other = store.ownedByOther(cloud.uid);
+      final other = store.ownedByOther(cloud.dataUid);
       if (other) {
         // Another company's data is on this device: never offer to upload it.
         await store.openCompany(remote);
@@ -63,7 +63,7 @@ class _CloudSectionState extends State<CloudSection> {
         await store.uploadLocalData();
         _say(t('Data uploaded to cloud', 'Xogta waa la geliyay cloud-ka'));
       }
-      if (!cloud.master) store.dataOwner = cloud.uid;
+      if (!cloud.master) store.dataOwner = cloud.dataUid;
     } catch (e) {
       _say(Cloud.errText(e));
     } finally {

@@ -54,8 +54,9 @@ class Store extends ChangeNotifier {
     } catch (_) {}
     // Devices from before ownership tracking: the data here belongs to the
     // cloud account this device was last signed in to.
-    if (dataOwner.isEmpty && cloud.uid.isNotEmpty) dataOwner = cloud.uid;
+    if (dataOwner.isEmpty && cloud.dataUid.isNotEmpty) dataOwner = cloud.dataUid;
     _purgeForeignMessages();
+    cloud.syncStaffLogins(employees);
     if (accounts.isEmpty) {
       accounts = [
         Account(id: 'a1', name: 'Admin', username: 'admin', password: 'admin123', role: 'admin'),
@@ -153,9 +154,9 @@ class Store extends ChangeNotifier {
 
   Future<void> uploadLocalData() async {
     // Unlinked device's own messages join the account they're uploaded to.
-    if (!ownedByOther(cloud.uid) && cloud.uid.isNotEmpty) {
+    if (!ownedByOther(cloud.dataUid) && cloud.dataUid.isNotEmpty) {
       for (final m in messages) {
-        if (m.co.isEmpty) m.co = cloud.uid;
+        if (m.co.isEmpty) m.co = cloud.dataUid;
       }
       _write(kMessages, messages.map((e) => e.toJson()).toList());
     }
@@ -199,12 +200,25 @@ class Store extends ChangeNotifier {
   Future<void> openCompany(SyncInfo remote) async {
     if (remote.has) {
       await adoptCloudData();
-    } else if (ownedByOther(cloud.uid)) {
+    } else if (ownedByOther(cloud.dataUid)) {
       await clearLocalCompany();
     } else {
       await uploadLocalData();
     }
-    dataOwner = cloud.uid;
+    dataOwner = cloud.dataUid;
+    _purgeForeignMessages();
+    cloud.syncStaffLogins(employees);
+  }
+
+  /// Staff signed in from the cloud: load their company's data only, never
+  /// upload whatever this phone had.
+  Future<void> openStaffCompany(SyncInfo remote) async {
+    if (remote.has) {
+      await adoptCloudData();
+    } else {
+      await clearLocalCompany();
+    }
+    dataOwner = cloud.dataUid;
     _purgeForeignMessages();
   }
 
@@ -229,7 +243,7 @@ class Store extends ChangeNotifier {
     companyLogo = '';
     adminPhoto = '';
     company = companyName.trim().isEmpty ? 'My Company' : companyName.trim();
-    dataOwner = cloud.uid;
+    dataOwner = cloud.dataUid;
     saveMessages();
     saveAccounts();
     saveEmployees();
@@ -326,6 +340,7 @@ class Store extends ChangeNotifier {
       e.password = next.trim();
       u.password = next.trim();
       saveEmployees();
+      cloud.updateStaffPassword(next.trim());
       return null;
     }
     if (u.password != current) return wrong;
@@ -421,6 +436,7 @@ class Store extends ChangeNotifier {
   // ── saves ─────────────────────────────────────────────
   void saveEmployees() {
     _write(kEmployees, employees.map((e) => e.toJson()).toList());
+    if (!isStaff) cloud.syncStaffLogins(employees);
     notifyListeners();
   }
 

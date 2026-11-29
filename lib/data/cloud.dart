@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/models.dart';
 
 /// Shaqaale — cloud sync over Firebase REST, mirroring the other MareegTech
 /// apps so it works from any origin with no SDK.
@@ -58,6 +59,14 @@ class Cloud extends ChangeNotifier {
   String _refreshToken = '';
   int _tokenAt = 0;
   bool on = false;
+
+  /// Set when signed in as a STAFF member: the company uid whose data this
+  /// device reads/writes (staff have their own Firebase login, linked to the
+  /// company by shaqaale_staff/{staffUid}). '' for a company login.
+  String staffCompany = '';
+
+  /// Whose data documents to use: the company's, also for a staff login.
+  String get dataUid => staffCompany.isNotEmpty ? staffCompany : uid;
   bool busy = false;
   int lastSync = 0;
   String lastError = '';
@@ -90,6 +99,7 @@ class Cloud extends ChangeNotifier {
         final s = Map<String, dynamic>.from(jsonDecode(raw));
         email = (s['email'] ?? '').toString();
         uid = (s['uid'] ?? '').toString();
+        staffCompany = (s['staffCompany'] ?? '').toString();
         _refreshToken = (s['refreshToken'] ?? '').toString();
         lastSync = (s['lastSync'] as num?)?.toInt() ?? 0;
         wsRegistered = s['wsRegistered'] == true;
@@ -106,6 +116,7 @@ class Cloud extends ChangeNotifier {
         jsonEncode({
           'email': email,
           'uid': uid,
+          'staffCompany': staffCompany,
           'refreshToken': _refreshToken,
           'lastSync': lastSync,
           'wsRegistered': wsRegistered,
@@ -158,7 +169,7 @@ class Cloud extends ChangeNotifier {
 
   // ── firestore per-key docs ──────────────────────────────────────────────────
   Uri _docUrl(String key) => Uri.parse(
-      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents/$_root/$uid/keys/$key');
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents/$_root/$dataUid/keys/$key');
 
   Future<bool> _putKey(String key, String token) async {
     _sp ??= await SharedPreferences.getInstance();
@@ -322,8 +333,9 @@ class Cloud extends ChangeNotifier {
   Future<SyncInfo> signIn(String em, String pw, {bool isNew = false}) async {
     lastAuthOk = false;
     final j = await _auth(isNew ? 'signUp' : 'signInWithPassword', em, pw);
-    final prevUid = uid;
+    final prevUid = dataUid;
     email = em;
+    staffCompany = '';
     if ((j['localId'] ?? '').toString() != prevUid) {
       // Unsent edits belong to the previous company — never push them here.
       _timer?.cancel();
@@ -343,6 +355,7 @@ class Cloud extends ChangeNotifier {
     _idToken = '';
     _refreshToken = '';
     uid = '';
+    staffCompany = '';
     email = '';
     wsRegistered = false;
     wsApproved = false;
@@ -398,7 +411,7 @@ class Cloud extends ChangeNotifier {
   /// Refresh cached approval state (company accounts only). Keeps last-known
   /// values on failure so an offline device still gates correctly.
   Future<void> refreshWorkspace() async {
-    if (!on || master) return;
+    if (!on || master || staffCompany.isNotEmpty) return;
     try {
       final ws = await workspaceStatus();
       wsRegistered = ws != null;
@@ -406,6 +419,202 @@ class Cloud extends ChangeNotifier {
       wsName = ws?.name ?? '';
       await _save();
       notifyListeners();
+    } catch (_) {}
+  }
+
+  // ── staff cloud logins ─────────────────────────────────────────────────────
+  //  Each staff member with a username+password gets their own Firebase login
+  //  (synthetic email, created by the company admin's device) plus:
+  //    shaqaale_staff/{staffUid}   { company, empId }   → grants that company's data
+  //    shaqaale_logins/{username}  { company, authEmail } → lets any phone find it
+  static const _base =
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents';
+  static String loginId(String username) =>
+      username.trim().toLowerCase().replaceAll('/', '_');
+  static String _staffPw(String pw) => 'shq:$pw'; // Firebase needs >= 6 chars
+  String _staffEmail(String empId) =>
+      's-${empId.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '')}.${uid.toLowerCase()}@staff.shaqaale.app';
+  Uri _path(String p) => Uri.parse('$_base/$p');
+
+  Future<void> _putDoc(String path, Map<String, String> fields, String token) async {
+    final r = await http.patch(_path(path),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token'
+        },
+        body: jsonEncode({
+          'fields': {
+            for (final e in fields.entries) e.key: {'stringValue': e.value}
+          }
+        }));
+    if (r.statusCode >= 400) throw CloudError(_httpErr(r));
+  }
+
+  Future<void> _deleteDoc(String path, String token) async {
+    final r = await http
+        .delete(_path(path), headers: {'Authorization': 'Bearer $token'});
+    if (r.statusCode >= 400 && r.statusCode != 404) {
+      throw CloudError(_httpErr(r));
+    }
+  }
+
+  /// Create the staff member's Firebase login, or bring its password up to
+  /// date. Returns the staff uid.
+  Future<String> _ensureStaffAccount(String empId, String pw, String oldPw) async {
+    final em = _staffEmail(empId);
+    try {
+      final j = await _auth('signUp', em, _staffPw(pw));
+      return (j['localId'] ?? '').toString();
+    } on CloudError catch (e) {
+      if (!e.code.contains('EMAIL_EXISTS')) rethrow;
+    }
+    try {
+      final j = await _auth('signInWithPassword', em, _staffPw(pw));
+      return (j['localId'] ?? '').toString();
+    } on CloudError {
+      if (oldPw.isEmpty || oldPw == pw) rethrow;
+    }
+    final j = await _auth('signInWithPassword', em, _staffPw(oldPw));
+    final r = await http.post(_authUrl('update'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'idToken': j['idToken'],
+          'password': _staffPw(pw),
+          'returnSecureToken': false
+        }));
+    if (r.statusCode >= 400) throw CloudError(_httpErr(r));
+    return (j['localId'] ?? '').toString();
+  }
+
+  bool _staffSyncing = false;
+  bool _staffAgain = false;
+
+  /// Company admin device: make every active staff login usable from any
+  /// phone, and revoke logins of removed / deactivated staff. Cheap when
+  /// nothing changed (tracked per company in hr_staff_sync_{uid}).
+  Future<void> syncStaffLogins(List<Employee> emps) async {
+    if (!on || master || staffCompany.isNotEmpty || uid.isEmpty) return;
+    if (_staffSyncing) {
+      _staffAgain = true;
+      return;
+    }
+    _staffSyncing = true;
+    try {
+      _sp ??= await SharedPreferences.getInstance();
+      final key = 'hr_staff_sync_$uid';
+      Map<String, dynamic> rec = {};
+      try {
+        rec = Map<String, dynamic>.from(jsonDecode(_sp!.getString(key) ?? '{}'));
+      } catch (_) {}
+      String? token;
+      Future<String> tok() async => token ??= await _freshToken();
+      final wanted = <String>{};
+      for (final e in List<Employee>.from(emps)) {
+        if (!e.active || e.username.trim().isEmpty || e.password.isEmpty) continue;
+        wanted.add(e.id);
+        final r0 = rec[e.id] is Map
+            ? Map<String, dynamic>.from(rec[e.id])
+            : <String, dynamic>{};
+        final u = loginId(e.username);
+        final oldU = (r0['u'] ?? '').toString();
+        if (oldU == u && r0['p'] == e.password && (r0['sid'] ?? '') != '') {
+          continue;
+        }
+        try {
+          final sid = await _ensureStaffAccount(
+              e.id, e.password, (r0['p'] ?? '').toString());
+          final t = await tok();
+          await _putDoc('shaqaale_staff/$sid', {'company': uid, 'empId': e.id}, t);
+          await _putDoc('shaqaale_logins/${Uri.encodeComponent(u)}',
+              {'company': uid, 'authEmail': _staffEmail(e.id)}, t);
+          if (oldU.isNotEmpty && oldU != u) {
+            await _deleteDoc('shaqaale_logins/${Uri.encodeComponent(oldU)}', t);
+          }
+          rec[e.id] = {'u': u, 'p': e.password, 'sid': sid};
+        } catch (err) {
+          lastError = 'Staff login "${e.username}": ${errText(err)}';
+        }
+      }
+      for (final id in rec.keys.toList()) {
+        if (wanted.contains(id)) continue;
+        final r0 = rec[id] is Map
+            ? Map<String, dynamic>.from(rec[id])
+            : <String, dynamic>{};
+        try {
+          final t = await tok();
+          final sid = (r0['sid'] ?? '').toString();
+          final u = (r0['u'] ?? '').toString();
+          if (sid.isNotEmpty) await _deleteDoc('shaqaale_staff/$sid', t);
+          if (u.isNotEmpty) {
+            await _deleteDoc('shaqaale_logins/${Uri.encodeComponent(u)}', t);
+          }
+          rec.remove(id);
+        } catch (_) {}
+      }
+      await _sp!.setString(key, jsonEncode(rec));
+    } catch (_) {
+    } finally {
+      _staffSyncing = false;
+    }
+    if (_staffAgain) {
+      _staffAgain = false;
+      await syncStaffLogins(emps);
+    }
+  }
+
+  /// Staff sign-in from any phone. Returns null when this username has no
+  /// cloud staff login (or the lookup can't be reached) so the caller can try
+  /// other ways; throws if the login exists but the password is wrong.
+  Future<SyncInfo?> staffSignIn(String username, String pw) async {
+    lastAuthOk = false;
+    Map<String, dynamic> f;
+    try {
+      final r = await http.get(
+          _path('shaqaale_logins/${Uri.encodeComponent(loginId(username))}'));
+      if (r.statusCode >= 400) return null;
+      f = Map<String, dynamic>.from(jsonDecode(r.body)['fields'] ?? {});
+    } catch (_) {
+      return null;
+    }
+    final company = (f['company']?['stringValue'] ?? '').toString();
+    final authEmail = (f['authEmail']?['stringValue'] ?? '').toString();
+    if (company.isEmpty || authEmail.isEmpty) return null;
+    final j = await _auth('signInWithPassword', authEmail, _staffPw(pw));
+    if (company != dataUid) {
+      _timer?.cancel();
+      _pending.clear();
+    }
+    email = authEmail;
+    staffCompany = company;
+    wsRegistered = false;
+    wsApproved = false;
+    wsName = '';
+    await _applySession(j);
+    lastAuthOk = true;
+    _paint('ok');
+    return remoteInfo();
+  }
+
+  /// A signed-in staff member changed their password: update their login too.
+  Future<void> updateStaffPassword(String pw) async {
+    if (!on || staffCompany.isEmpty) return;
+    try {
+      final token = await _freshToken();
+      final r = await http.post(_authUrl('update'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'idToken': token,
+            'password': _staffPw(pw),
+            'returnSecureToken': true
+          }));
+      if (r.statusCode >= 400) return;
+      final j = Map<String, dynamic>.from(jsonDecode(r.body));
+      if (j['idToken'] != null) {
+        _idToken = j['idToken'].toString();
+        _refreshToken = (j['refreshToken'] ?? _refreshToken).toString();
+        _tokenAt = DateTime.now().millisecondsSinceEpoch;
+        await _save();
+      }
     } catch (_) {}
   }
 
