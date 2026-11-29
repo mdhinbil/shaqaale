@@ -22,24 +22,66 @@ class _LeavesScreenState extends State<LeavesScreen> {
 
   Future<void> _add() async {
     if (store.employees.isEmpty) return;
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const _LeaveSheet(),
-    );
-    if (saved == true && mounted) setState(() {});
+    final saved = await showLeaveRequestSheet(context);
+    if (saved && mounted) setState(() {});
   }
 
-  void _set(Leave l, String status) {
-    l.status = status;
-    store.saveLeaves();
-    setState(() {});
+  @override
+  void initState() {
+    super.initState();
+    _refresh(); // pick up requests staff sent from their phones
+  }
+
+  Future<void> _refresh() async {
+    await store.refreshFromCloud();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _set(Leave l, String status) async {
+    final reply = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(status == 'approved'
+            ? t('Approve leave?', 'Ansixi fasaxa?')
+            : t('Reject leave?', 'Diid fasaxa?')),
+        content: TextField(
+          controller: reply,
+          maxLines: 2,
+          decoration: InputDecoration(
+              labelText: status == 'approved'
+                  ? t('Comment (optional)', 'Faallo (ikhtiyaari)')
+                  : t('Reason (optional)', 'Sababta (ikhtiyaari)')),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('Cancel', 'Jooji'))),
+          FilledButton(
+              style: FilledButton.styleFrom(
+                  backgroundColor:
+                      status == 'approved' ? kGreen : const Color(0xFFC62F16)),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(status == 'approved'
+                  ? t('Approve', 'Ansixi')
+                  : t('Reject', 'Diid'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await store.decideLeave(l.id, status, reply.text);
+    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    final list = [...store.leaves]..sort((a, b) => b.from.compareTo(a.from));
+    // Pending first (newest first), then decided ones.
+    final list = [...store.leaves]..sort((a, b) {
+        final pa = a.status == 'pending' ? 0 : 1;
+        final pb = b.status == 'pending' ? 0 : 1;
+        if (pa != pb) return pa.compareTo(pb);
+        return b.id.compareTo(a.id);
+      });
     return Scaffold(
       appBar: AppBar(title: Text(t('Leave requests', 'Codsiyada fasaxa'))),
       floatingActionButton: FloatingActionButton.extended(
@@ -47,10 +89,15 @@ class _LeavesScreenState extends State<LeavesScreen> {
         icon: const Icon(Icons.add),
         label: Text(t('Request', 'Codso')),
       ),
-      body: list.isEmpty
-          ? Center(
-              child: Text(t('No leave requests', 'Codsi fasax ma jiro'),
-                  style: const TextStyle(color: Color(0xFF6B7688))))
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: list.isEmpty
+          ? ListView(children: [
+              const SizedBox(height: 160),
+              Center(
+                  child: Text(t('No leave requests', 'Codsi fasax ma jiro'),
+                      style: const TextStyle(color: Color(0xFF6B7688)))),
+            ])
           : ListView.builder(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 90),
               itemCount: list.length,
@@ -88,12 +135,32 @@ class _LeavesScreenState extends State<LeavesScreen> {
                             '${l.type} · ${l.from} → ${l.to} · ${l.days} ${t('days', 'maalmood')}',
                             style: const TextStyle(
                                 fontSize: 12.5, color: Color(0xFF5C6B82))),
+                        if (l.by == 'staff')
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text(
+                                t('Requested by the staff member',
+                                    'Shaqaalaha ayaa codsaday'),
+                                style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: kBlue)),
+                          ),
                         if (l.note.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 3),
                             child: Text(l.note,
                                 style: const TextStyle(
                                     fontSize: 12, color: Color(0xFF8B97A8))),
+                          ),
+                        if (l.reply.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 3),
+                            child: Text('${t('Reply', 'Jawaab')}: ${l.reply}',
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: _c(l.status))),
                           ),
                         if (l.status == 'pending')
                           Padding(
@@ -126,12 +193,26 @@ class _LeavesScreenState extends State<LeavesScreen> {
                 );
               },
             ),
+      ),
     );
   }
 }
 
+/// Opens the leave-request form. With [empId] (a staff member asking for
+/// themself) the employee is fixed; otherwise the admin picks one.
+Future<bool> showLeaveRequestSheet(BuildContext context, {String? empId}) async {
+  final r = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (_) => _LeaveSheet(fixedEmpId: empId),
+  );
+  return r == true;
+}
+
 class _LeaveSheet extends StatefulWidget {
-  const _LeaveSheet();
+  final String? fixedEmpId;
+  const _LeaveSheet({this.fixedEmpId});
   @override
   State<_LeaveSheet> createState() => _LeaveSheetState();
 }
@@ -146,7 +227,8 @@ class _LeaveSheetState extends State<_LeaveSheet> {
   @override
   void initState() {
     super.initState();
-    if (store.employees.isNotEmpty) _empId = store.employees.first.id;
+    _empId = widget.fixedEmpId ??
+        (store.employees.isNotEmpty ? store.employees.first.id : '');
   }
 
   @override
@@ -157,20 +239,45 @@ class _LeaveSheetState extends State<_LeaveSheet> {
     super.dispose();
   }
 
-  void _save() {
-    if (_empId.isEmpty || _from.text.trim().isEmpty || _to.text.trim().isEmpty) {
+  bool _busy = false;
+
+  Future<void> _pickDate(TextEditingController c) async {
+    final now = DateTime.now();
+    final init = DateTime.tryParse(c.text.trim()) ??
+        DateTime.tryParse(_from.text.trim()) ??
+        now;
+    final d = await showDatePicker(
+      context: context,
+      initialDate: init,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 2),
+    );
+    if (d == null) return;
+    setState(() {
+      c.text = store.fmtDate(d);
+      if (identical(c, _from) && _to.text.trim().isEmpty) _to.text = c.text;
+    });
+  }
+
+  Future<void> _save() async {
+    final from = DateTime.tryParse(_from.text.trim());
+    final to = DateTime.tryParse(_to.text.trim());
+    if (_empId.isEmpty || from == null || to == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('Choose the from and to dates',
+              'Dooro taariikhda laga bilaabayo iyo ta lagu dhammaynayo'))));
       return;
     }
-    store.leaves.add(Leave(
-      id: 'lv${DateTime.now().millisecondsSinceEpoch}',
-      empId: _empId,
-      type: _type,
-      from: _from.text.trim(),
-      to: _to.text.trim(),
-      note: _note.text.trim(),
-    ));
-    store.saveLeaves();
-    Navigator.pop(context, true);
+    if (to.isBefore(from)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t("'To' can't be before 'From'",
+              "'Ilaa' ma noqon karto ka hor 'Laga'"))));
+      return;
+    }
+    setState(() => _busy = true);
+    await store.requestLeave(_empId, _type, store.fmtDate(from),
+        store.fmtDate(to), _note.text.trim());
+    if (mounted) Navigator.pop(context, true);
   }
 
   @override
@@ -202,6 +309,7 @@ class _LeaveSheetState extends State<_LeaveSheet> {
                   style: const TextStyle(
                       fontSize: 18, fontWeight: FontWeight.w800, color: kNavy)),
               const SizedBox(height: 14),
+              if (widget.fixedEmpId == null)
               DropdownButtonFormField<String>(
                 value: _empId.isEmpty ? null : _empId,
                 isExpanded: true,
@@ -213,7 +321,7 @@ class _LeaveSheetState extends State<_LeaveSheet> {
                 ],
                 onChanged: (v) => setState(() => _empId = v ?? _empId),
               ),
-              const SizedBox(height: 10),
+              if (widget.fixedEmpId == null) const SizedBox(height: 10),
               DropdownButtonFormField<String>(
                 value: _type,
                 isExpanded: true,
@@ -231,24 +339,34 @@ class _LeaveSheetState extends State<_LeaveSheet> {
                 Expanded(
                     child: TextField(
                         controller: _from,
+                        readOnly: true,
+                        onTap: () => _pickDate(_from),
                         decoration: InputDecoration(
-                            labelText: t('From (yyyy-mm-dd)', 'Laga (yyyy-mm-dd)')))),
+                            suffixIcon: const Icon(Icons.calendar_today, size: 18),
+                            labelText: t('From', 'Laga')))),
                 const SizedBox(width: 10),
                 Expanded(
                     child: TextField(
                         controller: _to,
+                        readOnly: true,
+                        onTap: () => _pickDate(_to),
                         decoration: InputDecoration(
-                            labelText: t('To (yyyy-mm-dd)', 'Ilaa (yyyy-mm-dd)')))),
+                            suffixIcon: const Icon(Icons.calendar_today, size: 18),
+                            labelText: t('To', 'Ilaa')))),
               ]),
               const SizedBox(height: 10),
               TextField(
                   controller: _note,
-                  decoration: InputDecoration(labelText: t('Note', 'Qoraal'))),
+                  decoration: InputDecoration(
+                      labelText: t('Reason / note', 'Sababta / qoraal'))),
               const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                    onPressed: _save, child: Text(t('Submit', 'Gudbi'))),
+                    onPressed: _busy ? null : _save,
+                    child: Text(widget.fixedEmpId != null
+                        ? t('Send request', 'Dir codsiga')
+                        : t('Submit', 'Gudbi'))),
               ),
             ],
           ),

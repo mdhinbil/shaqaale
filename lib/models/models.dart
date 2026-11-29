@@ -121,7 +121,11 @@ String fmtMinutes(int m) => m < 60 ? '${m}m' : '${m ~/ 60}h ${(m % 60).toString(
 /// A leave request. from/to are yyyy-mm-dd.
 class Leave {
   String id, empId, type, from, to, status, note; // status: pending|approved|rejected
+  String reply; // admin's reason / comment when deciding
+  String by; // 'staff' when the employee requested it, else 'admin'
   Leave({
+    this.reply = '',
+    this.by = 'admin',
     required this.id,
     required this.empId,
     this.type = 'Annual',
@@ -139,11 +143,13 @@ class Leave {
         to: (j['to'] ?? '').toString(),
         status: (j['status'] ?? 'pending').toString(),
         note: (j['note'] ?? '').toString(),
+        reply: (j['reply'] ?? '').toString(),
+        by: (j['by'] ?? 'admin').toString(),
       );
 
   Map<String, dynamic> toJson() => {
         'id': id, 'empId': empId, 'type': type, 'from': from, 'to': to,
-        'status': status, 'note': note,
+        'status': status, 'note': note, 'reply': reply, 'by': by,
       };
 
   int get days {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'data/store.dart';
 import 'data/cloud.dart';
@@ -156,15 +157,21 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
+  Timer? _poll;
 
   @override
   void initState() {
     super.initState();
     store.addListener(_onChange);
+    // Staff send leave requests / check-ins from other devices: keep pulling.
+    store.refreshFromCloud();
+    _poll = Timer.periodic(
+        const Duration(minutes: 2), (_) => store.refreshFromCloud());
   }
 
   @override
   void dispose() {
+    _poll?.cancel();
     store.removeListener(_onChange);
     super.dispose();
   }

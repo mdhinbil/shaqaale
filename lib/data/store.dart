@@ -135,6 +135,75 @@ class Store extends ChangeNotifier {
   }
 
   /// Re-read everything from disk (after a cloud pull changed it underneath us).
+  /// Pull the latest from the cloud (quietly; offline is fine) and reload.
+  /// Used before changing shared lists so another device's edits aren't lost.
+  Future<void> refreshFromCloud() async {
+    if (!cloud.on) return;
+    try {
+      final n = await cloud.pull().timeout(const Duration(seconds: 8));
+      if (n > 0) reload();
+    } catch (_) {}
+  }
+
+  /// A staff member (or admin on their behalf) asks for leave.
+  Future<void> requestLeave(String empId, String type, String from, String to,
+      String note) async {
+    await refreshFromCloud();
+    leaves.add(Leave(
+      id: 'lv${DateTime.now().microsecondsSinceEpoch}',
+      empId: empId,
+      type: type,
+      from: from,
+      to: to,
+      note: note,
+      by: isStaff ? 'staff' : 'admin',
+    ));
+    saveLeaves();
+  }
+
+  /// Admin approves or rejects. Approval marks the days as Leave in
+  /// attendance (without touching days the person actually checked in).
+  Future<void> decideLeave(String id, String status, String reply) async {
+    await refreshFromCloud();
+    final i = leaves.indexWhere((l) => l.id == id);
+    if (i < 0) return;
+    final l = leaves[i];
+    l.status = status;
+    l.reply = reply.trim();
+    saveLeaves();
+    if (status == 'approved') {
+      final a = DateTime.tryParse(l.from), b = DateTime.tryParse(l.to);
+      if (a != null && b != null && !b.isBefore(a) && b.difference(a).inDays < 370) {
+        var changed = false;
+        for (var d = a; !d.isAfter(b); d = d.add(const Duration(days: 1))) {
+          final ds = fmtDate(d);
+          final r = attOn(l.empId, ds);
+          if (r != null && r.checkedIn) continue;
+          if (r != null) {
+            r.status = 'leave';
+          } else {
+            attendance.add(Attendance(
+                id: 'at${DateTime.now().microsecondsSinceEpoch}$ds',
+                empId: l.empId,
+                date: ds,
+                status: 'leave'));
+          }
+          changed = true;
+        }
+        if (changed) saveAttendance();
+      }
+    }
+  }
+
+  /// A staff member withdraws their own request while it is still pending.
+  Future<void> cancelLeave(String id) async {
+    await refreshFromCloud();
+    final i = leaves.indexWhere((l) => l.id == id);
+    if (i < 0 || leaves[i].status != 'pending') return;
+    leaves.removeAt(i);
+    saveLeaves();
+  }
+
   void reload() {
     _readAll();
     notifyListeners();

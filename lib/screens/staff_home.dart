@@ -4,6 +4,7 @@ import '../main.dart';
 import '../models/models.dart';
 import '../photo_util.dart';
 import 'messages_screen.dart';
+import 'leaves_screen.dart';
 
 /// What a signed-in staff member (not an admin) sees: their own profile, which
 /// they can edit, their password, and read-only payslips and attendance.
@@ -20,6 +21,10 @@ class _StaffHomeState extends State<StaffHome> {
   void initState() {
     super.initState();
     _tick = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+    // See the admin's decisions on my leave requests.
+    store.refreshFromCloud().then((_) {
       if (mounted) setState(() {});
     });
   }
@@ -159,6 +164,82 @@ class _StaffHomeState extends State<StaffHome> {
           action,
         ]),
       ),
+    );
+  }
+
+  Future<void> _requestLeave() async {
+    final ok = await showLeaveRequestSheet(context, empId: store.staffEmpId);
+    if (!ok || !mounted) return;
+    setState(() {});
+    _say(t('Leave request sent to the admin',
+        'Codsiga fasaxa waxaa loo diray maamulaha'));
+  }
+
+  Future<void> _cancelLeave(Leave l) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(t('Cancel this request?', 'Ka noqo codsigan?')),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(t('No', 'Maya'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('Yes, cancel', 'Haa, ka noqo'))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await store.cancelLeave(l.id);
+    if (mounted) setState(() {});
+  }
+
+  Widget _myLeave() {
+    final mine = store.leaves.where((l) => l.empId == store.staffEmpId).toList()
+      ..sort((a, b) => b.id.compareTo(a.id));
+    Color c(String s) => switch (s) {
+          'approved' => const Color(0xFF1A7A4F),
+          'rejected' => const Color(0xFFC62F16),
+          _ => const Color(0xFF8A5A00),
+        };
+    String l10n(String s) => switch (s) {
+          'approved' => t('Approved', 'La ansixiyay'),
+          'rejected' => t('Rejected', 'La diiday'),
+          _ => t('Waiting for admin', 'Sugaya maamulaha'),
+        };
+    return Card(
+      child: Column(children: [
+        ListTile(
+          leading: const Icon(Icons.beach_access_rounded, color: kBlue),
+          title: Text(t('Request leave', 'Codso fasax'),
+              style: const TextStyle(fontWeight: FontWeight.w800)),
+          trailing: const Icon(Icons.add_circle_outline, color: kBlue),
+          onTap: _requestLeave,
+        ),
+        for (final l in mine.take(8)) ...[
+          const Divider(height: 1),
+          ListTile(
+            dense: true,
+            title: Text('${l.type} · ${l.from} → ${l.to}',
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: Text([
+              '${l.days} ${t('days', 'maalmood')}',
+              if (l.reply.isNotEmpty) '${t('Reply', 'Jawaab')}: ${l.reply}',
+            ].join(' · ')),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              _pill(l10n(l.status), c(l.status)),
+              if (l.status == 'pending')
+                IconButton(
+                  tooltip: t('Cancel', 'Ka noqo'),
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: () => _cancelLeave(l),
+                ),
+            ]),
+          ),
+        ],
+      ]),
     );
   }
 
@@ -459,6 +540,8 @@ class _StaffHomeState extends State<StaffHome> {
                     ),
                   ),
                 ),
+                _label(t('My leave', 'Fasaxayga')),
+                _myLeave(),
                 _label(t('My payslips', 'Warqadahayga mushahar')),
                 if (myPayslips.isEmpty)
                   Card(
