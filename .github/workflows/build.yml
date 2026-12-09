@@ -131,7 +131,6 @@ jobs:
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc /DAppVersion=1.0.${{ github.run_number }} "/DSrcDir=$PWD\build\windows\x64\runner\Release" installer/shaqaale.iss
-unner\Release" installer/shaqaale.iss
           Get-ChildItem out
 
       - uses: actions/upload-artifact@v7
