@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'main.dart';
@@ -17,7 +19,28 @@ Future<String?> _b64(ImageSource src) async {
   final x = await ImagePicker().pickImage(
       source: src, maxWidth: 320, maxHeight: 320, imageQuality: 60);
   if (x == null) return null;
-  return base64Encode(await x.readAsBytes());
+  final bytes = await x.readAsBytes();
+  // Desktop pickers ignore maxWidth/imageQuality and return the full file, so
+  // shrink it here or one photo could bloat the synced employee list.
+  if (_isDesktop) return base64Encode(await _shrink(bytes) ?? bytes);
+  return base64Encode(bytes);
+}
+
+bool get _isDesktop =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.linux ||
+        defaultTargetPlatform == TargetPlatform.macOS);
+
+Future<Uint8List?> _shrink(Uint8List bytes) async {
+  try {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 200);
+    final frame = await codec.getNextFrame();
+    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    return data?.buffer.asUint8List();
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Lets the user take/choose a profile photo (or remove it). Returns a base64
@@ -27,6 +50,7 @@ Future<String?> choosePhoto(BuildContext context, {required bool hasPhoto}) asyn
     context: context,
     builder: (_) => SafeArea(
       child: Wrap(children: [
+        if (!_isDesktop) // no camera support on Windows
         ListTile(
           leading: const Icon(Icons.photo_camera_outlined, color: kBlue),
           title: Text(t('Take photo', 'Sawir qaad')),
@@ -34,7 +58,9 @@ Future<String?> choosePhoto(BuildContext context, {required bool hasPhoto}) asyn
         ),
         ListTile(
           leading: const Icon(Icons.photo_library_outlined, color: kBlue),
-          title: Text(t('Choose from gallery', 'Ka dooro sawirada')),
+          title: Text(_isDesktop
+              ? t('Choose a picture file', 'Dooro fayl sawir ah')
+              : t('Choose from gallery', 'Ka dooro sawirada')),
           onTap: () => Navigator.pop(context, 'gallery'),
         ),
         if (hasPhoto)
