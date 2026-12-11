@@ -1,4 +1,4 @@
-name: Build Shaqaale (Android + Windows)
+name: Build Shaqaale (Android + Windows + Apple)
 
 on:
   push:
@@ -141,8 +141,90 @@ jobs:
             out/Shaqaale-Windows.zip
           retention-days: 30
 
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # ios/ and macos/ are generated, never committed (same as android/windows).
+      - name: Generate Apple projects
+        run: |
+          flutter create --platforms=ios,macos --org com.mareegtech --project-name shaqaale .
+          git checkout -- test/ 2>/dev/null || true
+
+      # Mac: app name, network access (cloud sync) and file picking (photos)
+      # are blocked by the macOS sandbox unless declared here.
+      - name: Configure macOS app
+        run: |
+          sed -i '' 's/^PRODUCT_NAME = .*/PRODUCT_NAME = Shaqaale/' macos/Runner/Configs/AppInfo.xcconfig
+          for f in macos/Runner/DebugProfile.entitlements macos/Runner/Release.entitlements; do
+            /usr/libexec/PlistBuddy -c "Add :com.apple.security.network.client bool true" "$f" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :com.apple.security.files.user-selected.read-only bool true" "$f" 2>/dev/null || true
+            cat "$f"
+          done
+
+      # iPhone: name on the home screen + the permission prompts image_picker needs.
+      - name: Configure iOS app
+        run: |
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Shaqaale" $P 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Shaqaale" $P
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Shaqaale uses the camera to take staff profile photos.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Shaqaale lets you choose staff profile photos from your library.'" $P
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: App icons
+        run: |
+          cat > apple_icons.yaml <<'YAML'
+          flutter_launcher_icons:
+            android: false
+            ios: true
+            remove_alpha_ios: true
+            image_path: "assets/icon.png"
+            macos:
+              generate: true
+              image_path: "assets/icon.png"
+          YAML
+          dart run flutter_launcher_icons -f apple_icons.yaml
+
+      - name: Build macOS app
+        run: flutter build macos --release --build-name 1.0.${{ github.run_number }} --build-number ${{ github.run_number }}
+
+      - name: Package macOS (.dmg)
+        run: |
+          mkdir -p out
+          APP=$(ls -d build/macos/Build/Products/Release/*.app | head -1)
+          echo "App: $APP"
+          hdiutil create -volname Shaqaale -srcfolder "$APP" -ov -format UDZO out/Shaqaale-macOS.dmg
+
+      # Unsigned: proves the iPhone build compiles. Installing on phones needs
+      # an Apple Developer account (TestFlight / App Store) or a sideload tool.
+      - name: Build iOS (unsigned)
+        run: |
+          flutter build ios --release --no-codesign --build-name 1.0.${{ github.run_number }} --build-number ${{ github.run_number }}
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry out/Shaqaale-iOS-unsigned.ipa Payload
+          ls -lh out/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shaqaale-apple
+          path: |
+            out/Shaqaale-macOS.dmg
+            out/Shaqaale-iOS-unsigned.ipa
+          retention-days: 30
+
   release:
-    needs: [build, windows]
+    needs: [build, windows, apple]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
@@ -162,6 +244,8 @@ jobs:
             Shaqaale — HR & payroll (EN/SO).
             - Android: Shaqaale-debug.apk
             - Windows: Shaqaale-Setup.exe (installer) or Shaqaale-Windows.zip (portable)
+            - Mac: Shaqaale-macOS.dmg
+            - iPhone/iPad: Shaqaale-iOS-unsigned.ipa (sideload only until App Store/TestFlight)
           files: out/*
           token: ${{ secrets.GITHUB_TOKEN }}
           fail_on_unmatched_files: false
