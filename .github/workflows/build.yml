@@ -54,8 +54,36 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos
 
+      # One fixed key for every build. With a new key each time, Android will
+      # not install an update over the old app.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64" || { echo "STOP: the KEYSTORE_B64 secret is missing"; exit 1; }
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/app.keystore"
+          test -f android/app/build.gradle.kts
+          cat >> android/app/build.gradle.kts <<'KTS'
+
+          android {
+              signingConfigs {
+                  getByName("debug") {
+                      storeFile = file(System.getenv("RUNNER_TEMP") + "/app.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+          }
+          KTS
+
       - name: Build debug APK
-        run: flutter build apk --debug
+        run: flutter build apk --debug --build-number ${{ github.run_number }}
+
+      - name: The APK is signed with our key
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-debug.apk | tee /dev/stderr | grep -q "CN=Shaqaale"
 
       - name: Rename artifact
         run: |
