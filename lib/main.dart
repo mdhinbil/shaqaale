@@ -163,6 +163,7 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     store.addListener(_onChange);
+    cloud.addListener(_onChange);
     // Staff send leave requests / check-ins from other devices: keep pulling.
     store.refreshFromCloud();
     _poll = Timer.periodic(
@@ -173,6 +174,7 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     _poll?.cancel();
     store.removeListener(_onChange);
+    cloud.removeListener(_onChange);
     super.dispose();
   }
 
@@ -189,8 +191,14 @@ class _HomeShellState extends State<HomeShell> {
       const PayrollScreen(),
       const MoreScreen(),
     ];
+    final days = cloud.onTrial ? cloud.trialDaysLeft : -1;
     return Scaffold(
-      body: SafeArea(bottom: false, child: screens[_tab]),
+      body: SafeArea(
+          bottom: false,
+          child: Column(children: [
+            if (days > 0) _TrialBar(days: days),
+            Expanded(child: screens[_tab]),
+          ])),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (i) => setState(() => _tab = i),
@@ -218,6 +226,38 @@ class _HomeShellState extends State<HomeShell> {
             label: t('More', 'Dheeraad')),
         ],
       ),
+    );
+  }
+}
+
+/// Free-trial reminder shown across the top of the HR app.
+class _TrialBar extends StatelessWidget {
+  final int days;
+  const _TrialBar({required this.days});
+  @override
+  Widget build(BuildContext context) {
+    final urgent = days <= 5;
+    return Container(
+      width: double.infinity,
+      color: urgent ? const Color(0xFFFFE8E0) : const Color(0xFFFFF4E5),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: Row(children: [
+        Icon(Icons.timer_outlined,
+            size: 18,
+            color: urgent ? const Color(0xFFC2410C) : const Color(0xFFE0842B)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            days == 1
+                ? t('Free trial: last day. Choose a plan at mareegtech.com/members',
+                    'Tijaabada bilaashka: maalintii ugu dambaysay. Qorshe ka dooro mareegtech.com/members')
+                : t('Free trial: $days days left. Choose a plan at mareegtech.com/members',
+                    'Tijaabada bilaashka: $days maalmood ayaa haray. Qorshe ka dooro mareegtech.com/members'),
+            style: const TextStyle(
+                fontSize: 12.5, fontWeight: FontWeight.w600, color: kNavy),
+          ),
+        ),
+      ]),
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -76,12 +77,34 @@ class Cloud extends ChangeNotifier {
   bool wsRegistered = false;
   bool wsApproved = false;
   String wsName = '';
+  // 30-day trial: start = server createTime of the workspace doc (ms), and
+  // the newest server clock seen, so winding the device clock back offline
+  // can't restart it. 0 = not known yet.
+  int wsCreated = 0;
+  int serverNow = 0;
+  static const trialDays = 30;
+
+  int get _now => max(DateTime.now().millisecondsSinceEpoch, serverNow);
+
+  /// Whole days left in the free trial (0 once it is over); -1 if unknown.
+  int get trialDaysLeft {
+    if (wsCreated == 0) return -1;
+    final left =
+        wsCreated + trialDays * Duration.millisecondsPerDay - _now;
+    if (left <= 0) return 0;
+    return (left / Duration.millisecondsPerDay).ceil();
+  }
+
+  /// A self-registered company that MareegTech hasn't switched on yet.
+  bool get onTrial => on && !master && wsRegistered && !wsApproved;
+  bool get trialOver => onTrial && trialDaysLeft == 0;
 
   bool get master =>
       on && email.trim().toLowerCase() == kMasterEmail.trim().toLowerCase();
 
-  /// The HR app is blocked while a company is registered but not yet approved.
-  bool get appBlocked => on && !master && wsRegistered && !wsApproved;
+  /// The HR app runs free for 30 days after a company registers; after that
+  /// it is blocked until MareegTech approves (= the plan is paid).
+  bool get appBlocked => trialOver;
 
   final Map<String, bool> _pending = {};
   Timer? _timer;
@@ -105,6 +128,8 @@ class Cloud extends ChangeNotifier {
         wsRegistered = s['wsRegistered'] == true;
         wsApproved = s['wsApproved'] == true;
         wsName = (s['wsName'] ?? '').toString();
+        wsCreated = (s['wsCreated'] as num?)?.toInt() ?? 0;
+        serverNow = (s['serverNow'] as num?)?.toInt() ?? 0;
       }
     } catch (_) {}
   }
@@ -122,6 +147,8 @@ class Cloud extends ChangeNotifier {
           'wsRegistered': wsRegistered,
           'wsApproved': wsApproved,
           'wsName': wsName,
+          'wsCreated': wsCreated,
+          'serverNow': serverNow,
         }));
   }
 
@@ -342,6 +369,7 @@ class Cloud extends ChangeNotifier {
       _pending.clear();
       wsRegistered = false;
       wsApproved = false;
+      wsCreated = 0;
       wsName = '';
     }
     await _applySession(j);
@@ -359,6 +387,7 @@ class Cloud extends ChangeNotifier {
     email = '';
     wsRegistered = false;
     wsApproved = false;
+    wsCreated = 0;
     wsName = '';
     _pending.clear();
     await _save();
@@ -400,6 +429,16 @@ class Cloud extends ChangeNotifier {
     if (r.statusCode >= 400) throw CloudError(_httpErr(r));
     final doc = Map<String, dynamic>.from(jsonDecode(r.body));
     final f = doc['fields'] ?? {};
+    // Both times come from Google's servers, not this device's clock.
+    final made = DateTime.tryParse((doc['createTime'] ?? '').toString());
+    if (made != null) wsCreated = made.millisecondsSinceEpoch;
+    final date = r.headers['date'];
+    if (date != null) {
+      try {
+        final t = parseHttpDate(date);
+        if (t > serverNow) serverNow = t;
+      } catch (_) {}
+    }
     return Workspace(
       uid: uid,
       email: (f['email']?['stringValue'] ?? '').toString(),
@@ -588,6 +627,7 @@ class Cloud extends ChangeNotifier {
     staffCompany = company;
     wsRegistered = false;
     wsApproved = false;
+    wsCreated = 0;
     wsName = '';
     await _applySession(j);
     lastAuthOk = true;
@@ -715,3 +755,16 @@ class CloudError implements Exception {
 
 /// The one cloud client, shared by the store (sync) and the UI (status).
 final cloud = Cloud();
+
+/// "Tue, 22 Dec 2026 10:15:30 GMT" -> ms since epoch (UTC). Throws if odd.
+int parseHttpDate(String v) {
+  const mons = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+                'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final p = v.trim().split(RegExp(r'\s+'));
+  final hms = p[4].split(':').map(int.parse).toList();
+  final m = mons.indexOf(p[2]) + 1;
+  if (m == 0) throw const FormatException('month');
+  return DateTime.utc(int.parse(p[3]), m, int.parse(p[1]), hms[0], hms[1],
+          hms[2])
+      .millisecondsSinceEpoch;
+}
