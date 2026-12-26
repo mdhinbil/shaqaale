@@ -77,24 +77,45 @@ jobs:
           }
           KTS
 
+      # A release build only gets the permissions in the main manifest, and the
+      # app talks to Firebase, so INTERNET has to be there.
+      - name: Internet permission for the release build
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.INTERNET' "$M" || \
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' "$M"
+          grep -q 'android.permission.INTERNET' "$M"
+
       - name: Build debug APK
         run: flutter build apk --debug --build-number ${{ github.run_number }}
 
-      - name: The APK is signed with our key
+      # The small one for phones (~1/7 of the debug size). Flutter's template
+      # signs release with the "debug" signing config, i.e. our fixed key, so it
+      # installs over the debug build and keeps the data.
+      - name: Build release APK
+        run: flutter build apk --release --build-number ${{ github.run_number }}
+
+      - name: Both APKs are signed with our key
         run: |
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-debug.apk | tee /dev/stderr | grep -q "CN=Shaqaale"
+          for A in app-debug app-release; do
+            "$BT/apksigner" verify --print-certs build/app/outputs/flutter-apk/$A.apk | tee /dev/stderr | grep -q "CN=Shaqaale"
+          done
+          "$BT/aapt" dump permissions build/app/outputs/flutter-apk/app-release.apk | grep -q "android.permission.INTERNET"
 
       - name: Rename artifact
         run: |
           mkdir -p out
           cp build/app/outputs/flutter-apk/app-debug.apk out/Shaqaale-debug.apk
+          cp build/app/outputs/flutter-apk/app-release.apk out/Shaqaale.apk
           ls -lh out/
 
       - uses: actions/upload-artifact@v7
         with:
           name: shaqaale-apk
-          path: out/Shaqaale-debug.apk
+          path: |
+            out/Shaqaale.apk
+            out/Shaqaale-debug.apk
           retention-days: 30
 
   windows:
@@ -276,7 +297,7 @@ jobs:
           name: Shaqaale build ${{ github.run_number }}
           body: |
             Shaqaale — HR & payroll (EN/SO).
-            - Android: Shaqaale-debug.apk
+            - Android: Shaqaale.apk (small, for phones) or Shaqaale-debug.apk
             - Windows: Shaqaale-Setup.exe (installer) or Shaqaale-Windows.zip (portable)
             - Mac: Shaqaale-macOS.dmg
             - iPhone/iPad: Shaqaale-iOS-unsigned.ipa (sideload only until App Store/TestFlight)
