@@ -92,8 +92,19 @@ jobs:
       # The small one for phones (~1/7 of the debug size). Flutter's template
       # signs release with the "debug" signing config, i.e. our fixed key, so it
       # installs over the debug build and keeps the data.
+      # Android's release-only lint crashes inside the image_picker plugin
+      # (a lint bug, not ours). Skip lintVital* - analyze already ran above.
       - name: Build release APK
-        run: flutter build apk --release --build-number ${{ github.run_number }}
+        run: |
+          cat >> android/build.gradle.kts <<'KTS'
+
+          subprojects {
+              tasks.configureEach {
+                  if (name.startsWith("lintVital")) enabled = false
+              }
+          }
+          KTS
+          flutter build apk --release --build-number ${{ github.run_number }}
 
       - name: Both APKs are signed with our key
         run: |
@@ -280,7 +291,9 @@ jobs:
 
   release:
     needs: [build, windows, apple]
-    if: ${{ !cancelled() }}
+    # Never publish a release without the Android app in it: "latest" is what
+    # the website and every customer download from.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v7
